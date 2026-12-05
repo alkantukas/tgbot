@@ -556,19 +556,27 @@ async def test_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # /BROADCAST
 # ============================================================
 
+# ============================================================
+# /BROADCAST
+# ============================================================
+
 async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if update.effective_user.id != ADMIN_ID:
         return
 
-    if not context.args:
+    # Check if replying to a message
+    replied_message = update.message.reply_to_message
+
+    if not replied_message and not context.args:
         await update.message.reply_text(
-            "Usage:\n/broadcast Your message"
+            "Usage:\n"
+            "/broadcast Your message\n\n"
+            "Or reply to a message with /broadcast"
         )
         return
 
-    message = " ".join(context.args)
-
+    # Get all users
     cursor.execute("SELECT chat_id FROM users")
     users = cursor.fetchall()
 
@@ -576,15 +584,28 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
     failed = 0
 
     await update.message.reply_text(
-        f"📤 Sending message to {len(users)} users..."
+        f"📤 Sending broadcast to {len(users)} users..."
     )
 
     for (chat_id,) in users:
+
         try:
-            await context.bot.send_message(
-                chat_id=chat_id,
-                text=message
-            )
+
+            if replied_message:
+                # Copy the replied message without showing forward attribution
+                await context.bot.copy_message(
+                    chat_id=chat_id,
+                    from_chat_id=replied_message.chat_id,
+                    message_id=replied_message.message_id
+                )
+
+            else:
+                # Send regular text broadcast
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=" ".join(context.args)
+                )
+
             sent += 1
 
         except Exception as e:
