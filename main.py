@@ -1,4 +1,5 @@
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import MessageHandler, filters
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -25,6 +26,17 @@ ADMIN_ID = int(os.getenv("ADMIN_ID"))
 
 ODD_ID_PRICE_EUR = 9.99
 EVEN_ID_PRICE_EUR = 14.99
+
+
+def get_final_user_price(user_id, context):
+
+    price = get_user_price(user_id)
+
+    discount = context.user_data.get(
+        "discount_percent", 0
+    )
+
+    return price * (1 - discount / 100)
 
 
 def get_user_price(user_id: int) -> float:
@@ -90,6 +102,17 @@ CREATE TABLE IF NOT EXISTS crypto_prices (
     price_eur REAL NOT NULL
 )
 """)
+
+
+#discount database
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS discount_codes (
+    code TEXT PRIMARY KEY,
+    discount_percent INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+)
+""")
+
 
 db.commit()
 
@@ -530,6 +553,248 @@ async def test_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ============================================================
+# /BROADCAST
+# ============================================================
+
+async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    if not context.args:
+        await update.message.reply_text(
+            "Usage:\n/broadcast Your message"
+        )
+        return
+
+    message = " ".join(context.args)
+
+    cursor.execute("SELECT chat_id FROM users")
+    users = cursor.fetchall()
+
+    sent = 0
+    failed = 0
+
+    await update.message.reply_text(
+        f"📤 Sending message to {len(users)} users..."
+    )
+
+    for (chat_id,) in users:
+        try:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=message
+            )
+            sent += 1
+
+        except Exception as e:
+            print(f"Broadcast failed for {chat_id}: {e}")
+            failed += 1
+
+    await update.message.reply_text(
+        f"✅ Broadcast completed!\n\n"
+        f"Sent: {sent}\n"
+        f"Failed: {failed}"
+    )
+
+
+# ============================================================
+# /COMMANDS
+# ============================================================
+
+async def admin_commands(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    message = """
+🛠 ADMIN COMMANDS
+
+/post - Send hourly video to everyone
+/addvideo - Add a video
+/videos - List saved videos
+/deletevideo ID - Delete a video
+/testvideo - Test a random video
+/users - Show total users
+/broadcast MESSAGE - Message everyone
+/allusers - Browse all users
+/commands - Show this list
+/discount - creates discount
+/listdiscounts - lists all discounts
+/deldiscount - deletes discount
+"""
+
+    await update.message.reply_text(message)
+
+
+# ============================================================
+# 1. CREATE DISCOUNT CODE
+# ============================================================
+
+async def create_discount(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    if len(context.args) != 2:
+        await update.message.reply_text(
+            "Usage:\n/creatediscount CODE PERCENTAGE\n\n"
+            "Example:\n/creatediscount WELCOME20 20"
+        )
+        return
+
+    code = context.args[0].upper()
+
+    try:
+        discount = int(context.args[1])
+    except ValueError:
+        await update.message.reply_text(
+            "Discount must be a number."
+        )
+        return
+
+    if not 1 <= discount <= 100:
+        await update.message.reply_text(
+            "Discount must be between 1 and 100%."
+        )
+        return
+
+    try:
+        cursor.execute("""
+            INSERT INTO discount_codes
+            (code, discount_percent, created_at)
+            VALUES (?, ?, ?)
+        """, (
+            code,
+            discount,
+            datetime.now(
+                ZoneInfo("Europe/Vilnius")
+            ).isoformat()
+        ))
+
+        db.commit()
+
+        await update.message.reply_text(
+            f"Discount code created!\n\n"
+            f"Code: {code}\n"
+            f"Discount: {discount}%"
+        )
+
+    except sqlite3.IntegrityError:
+        await update.message.reply_text(
+            "This discount code already exists."
+        )
+
+
+# ============================================================
+# /listdiscounts
+# ============================================================
+
+async def list_discounts(update, context):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+
+    cur.execute("""
+        SELECT code, discount_percent, created_at
+        FROM discount_codes
+        ORDER BY created_at DESC
+    """)
+    discounts = cur.fetchall()
+    conn.close()
+
+    if not discounts:
+        await update.message.reply_text("No discount codes found.")
+        return
+
+    message = "🎟️ **Discount codes:**\n\n"
+    for code, percentage, created_at in discounts:
+        message += f"`{code}` — {percentage}% off\n"
+
+    await update.message.reply_text(message, parse_mode="Markdown")
+
+
+# ============================================================
+# /deletediscount
+# ============================================================
+
+async def delete_discount(update, context):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    if not context.args:
+        await update.message.reply_text(
+            "Usage: /deletediscount CODE"
+        )
+        return
+
+    code = context.args[0].upper()
+
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+
+    cur.execute(
+        "DELETE FROM discount_codes WHERE code = ?",
+        (code,)
+    )
+    deleted = cur.rowcount
+
+    conn.commit()
+    conn.close()
+
+    if deleted:
+        await update.message.reply_text(
+            f"✅ Discount code `{code}` deleted.",
+            parse_mode="Markdown"
+        )
+    else:
+        await update.message.reply_text(
+            f"❌ Discount code `{code}` doesn't exist."
+        )
+
+
+#handle discount
+
+async def handle_discount_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    if not context.user_data.get("awaiting_discount"):
+        return
+
+    code = update.message.text.strip().upper()
+
+    context.user_data["awaiting_discount"] = False
+
+    cursor.execute("""
+        SELECT discount_percent
+        FROM discount_codes
+        WHERE code = ?
+    """, (code,))
+
+    result = cursor.fetchone()
+
+    if not result:
+        await update.message.reply_text(
+            "❌ Neteisingas nuolaidos kodas."
+        )
+        return
+
+    discount_percent = result[0]
+
+    context.user_data["discount_percent"] = discount_percent
+
+    await update.message.reply_text(
+        f"✅ Nuolaidos kodas pritaikytas!\n\n"
+        f"Nuolaida: {discount_percent}%"
+    )
+
+
+# ============================================================
 # BUTTONS
 # ============================================================
 
@@ -561,7 +826,9 @@ async def button_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if query.data == "mokejimas":
 
-        membership_price = get_user_price(query.from_user.id)
+        membership_price = get_final_user_price(
+            query.from_user.id, context
+        )
 
         keyboard = [
             [
@@ -574,6 +841,12 @@ async def button_click(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardButton(
                     "⬅️ Grįžti",
                     callback_data="back"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "🎟 Įvesti nuolaidos kodą",
+                    callback_data="enterdiscount"
                 )
             ]
         ]
@@ -608,7 +881,9 @@ Kaip atsiskaityti:
 
     if query.data in ["sol", "eth", "usdt", "btc"]:
 
-        membership_price = get_user_price(query.from_user.id)
+        membership_price = get_final_user_price(
+            query.from_user.id, context
+        )
 
         crypto_info = {
 
@@ -702,12 +977,29 @@ Užsakymas bus automatiškai atšauktas po 20 minučių negavus pavedimo."""
         return
 
     # --------------------------------------------------------
+    # ENTER DISCOUNT CODE
+    # --------------------------------------------------------
+
+    if query.data == "enterdiscount":
+
+        context.user_data["awaiting_discount"] = True
+
+        await query.message.reply_text(
+            "🎟 Įvesk savo nuolaidos kodą:"
+        )
+
+        return
+
+
+    # --------------------------------------------------------
     # BACK
     # --------------------------------------------------------
 
     if query.data == "back":
 
-        membership_price = get_user_price(query.from_user.id)
+        membership_price = get_final_user_price(
+            query.from_user.id, context
+        )
 
         username = (
             f"@{query.from_user.username}"
@@ -777,7 +1069,20 @@ app.add_handler(CommandHandler("deletevideo", delete_video))
 app.add_handler(CommandHandler("users", users_command))
 app.add_handler(CommandHandler("testvideo", test_video))
 app.add_handler(CommandHandler("post", post_command))
+app.add_handler(CommandHandler("broadcast", broadcast))
+app.add_handler(CommandHandler("commands", admin_commands))
+app.add_handler(CommandHandler("discount", create_discount))
+app.add_handler(CommandHandler("listdiscounts", list_discounts))
+app.add_handler(CommandHandler("deldiscount", delete_discount))
 
+
+# Text messages
+app.add_handler(
+    MessageHandler(
+        filters.TEXT & ~filters.COMMAND,
+        handle_discount_message
+    )
+)
 
 # Button handler
 app.add_handler(
