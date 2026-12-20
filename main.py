@@ -530,21 +530,18 @@ async def test_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
 
-    # If an ID is provided, use that specific video
+    # Specific ID or random video
     if context.args:
         try:
             requested_id = int(context.args[0])
         except ValueError:
-            await update.message.reply_text(
-                "❌ Video ID must be a number."
-            )
+            await update.message.reply_text("❌ Video ID must be a number.")
             return
 
         cursor.execute(
             "SELECT id, file_id FROM videos WHERE id = ?",
             (requested_id,)
         )
-
         video = cursor.fetchone()
 
         if not video:
@@ -556,21 +553,44 @@ async def test_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
         video_id, file_id = video
 
     else:
-        # No ID provided - pick a random video
         cursor.execute("SELECT id, file_id FROM videos")
         videos = cursor.fetchall()
 
         if not videos:
-            await update.message.reply_text(
-                "❌ No videos saved."
-            )
+            await update.message.reply_text("❌ No videos saved.")
             return
 
         video_id, file_id = random.choice(videos)
 
-    await update.message.reply_video(
-        video=file_id,
-        caption=f"🧪 Test video\nID: {video_id}"
+    caption = f"🧪 Test media\nID: {video_id}"
+
+    # Try different Telegram media types
+    send_methods = [
+        ("video", context.bot.send_video),
+        ("photo", context.bot.send_photo),
+        ("document", context.bot.send_document)
+    ]
+
+    errors = []
+
+    for media_type, send_method in send_methods:
+        try:
+            await send_method(
+                chat_id=update.effective_chat.id,
+                **{media_type: file_id},
+                caption=caption
+            )
+
+            print(f"Successfully sent ID {video_id} as {media_type}")
+            return
+
+        except Exception as e:
+            errors.append(f"{media_type}: {e}")
+            print(f"Failed to send ID {video_id} as {media_type}: {e}")
+
+    await update.message.reply_text(
+        f"❌ Could not send media ID {video_id}.\n\n"
+        + "\n".join(errors)
     )
 
 
