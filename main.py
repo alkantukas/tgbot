@@ -318,15 +318,43 @@ Pilnas video TIK mūsų grupėje‼️ 😎
 <b>Nori prisijungti?</b>
 Spausk čia 👉 <b>/START</b>"""
 
-                await context.bot.send_video(
-                    chat_id=chat_id,
-                    video=file_id,
-                    caption=caption,
-                    parse_mode="HTML"
-                )
+                # Try different media types
+                send_methods = [
+                    ("video", context.bot.send_video),
+                    ("photo", context.bot.send_photo),
+                    ("document", context.bot.send_document)
+                ]
+
+                sent = False
+
+                for media_type, send_method in send_methods:
+                    try:
+                        await send_method(
+                            chat_id=chat_id,
+                            **{media_type: file_id},
+                            caption=caption,
+                            parse_mode="HTML"
+                        )
+
+                        print(
+                            f"Successfully sent media ID {video_id} "
+                            f"to {chat_id} as {media_type}"
+                        )
+
+                        sent = True
+                        break
+
+                    except Forbidden:
+                        raise
+
+                    except Exception as e:
+                        print(
+                            f"Failed to send ID {video_id} as {media_type}: {e}"
+                        )
 
                 # Successfully sent; don't try any more videos for this user.
-                break
+                if sent:
+                    break
 
             except Forbidden:
                 # User blocked the bot / bot cannot contact them anymore
