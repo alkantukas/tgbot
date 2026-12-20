@@ -530,21 +530,43 @@ async def test_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
 
-    cursor.execute(
-        "SELECT id, file_id FROM videos"
-    )
+    # If an ID is provided, use that specific video
+    if context.args:
+        try:
+            requested_id = int(context.args[0])
+        except ValueError:
+            await update.message.reply_text(
+                "❌ Video ID must be a number."
+            )
+            return
 
-    videos = cursor.fetchall()
-
-    if not videos:
-
-        await update.message.reply_text(
-            "❌ No videos saved."
+        cursor.execute(
+            "SELECT id, file_id FROM videos WHERE id = ?",
+            (requested_id,)
         )
 
-        return
+        video = cursor.fetchone()
 
-    video_id, file_id = random.choice(videos)
+        if not video:
+            await update.message.reply_text(
+                f"❌ Video ID {requested_id} not found."
+            )
+            return
+
+        video_id, file_id = video
+
+    else:
+        # No ID provided - pick a random video
+        cursor.execute("SELECT id, file_id FROM videos")
+        videos = cursor.fetchall()
+
+        if not videos:
+            await update.message.reply_text(
+                "❌ No videos saved."
+            )
+            return
+
+        video_id, file_id = random.choice(videos)
 
     await update.message.reply_video(
         video=file_id,
